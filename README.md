@@ -2,7 +2,7 @@
 
 An MCP (Model Context Protocol) server for searching and retrieving scholarly metadata from the [CrossRef](https://www.crossref.org/) REST API — 150M+ records across all publishers and disciplines.
 
-Built with [FastMCP](https://github.com/modelcontextprotocol/python-sdk). No API key required.
+Built with the [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) (v2). No API key required.
 
 ## Tools
 

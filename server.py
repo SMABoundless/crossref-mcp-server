@@ -37,7 +37,7 @@ from typing import Optional
 from datetime import datetime
 
 import requests
-from mcp.server.fastmcp import FastMCP
+from mcp.server import MCPServer
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -368,8 +368,9 @@ def _work_to_bibtex(item: dict) -> str:
 # MCP Server
 # ---------------------------------------------------------------------------
 
-mcp = FastMCP(
+mcp = MCPServer(
     "CrossRef",
+    version="1.0.0",
     instructions="Search and retrieve scholarly metadata from CrossRef's database of 150M+ records across all publishers and disciplines.",
 )
 
