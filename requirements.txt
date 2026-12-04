@@ -1,2 +1,2 @@
-mcp
+mcp[cli]>=1.0.0,<3
 requests
