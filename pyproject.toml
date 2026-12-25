@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "crossref-mcp-server"
-version = "1.0.1"
+version = "1.0.2"
 description = "MCP server for the Crossref API — search and retrieve scholarly metadata"
 readme = "README.md"
 license = "MIT"
