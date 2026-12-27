@@ -30,9 +30,12 @@ Usage with Claude Desktop - add to claude_desktop_config.json:
 }
 """
 
+import html
 import os
 import json
 import logging
+import re
+import unicodedata
 from typing import Optional
 from datetime import datetime
 
@@ -167,7 +170,6 @@ def _format_work(item: dict, index: int = 0) -> str:
     abstract = item.get("abstract", "")
     if abstract:
         # Strip JATS XML tags
-        import re
         clean = re.sub(r"<[^>]+>", "", abstract).strip()
         if len(clean) > 500:
             clean = clean[:500] + "..."
@@ -207,6 +209,125 @@ def _build_filter_string(
     return ",".join(filters)
 
 
+# ---------------------------------------------------------------------------
+# Export
+# ---------------------------------------------------------------------------
+
+# Tags that end a line or paragraph; the text on either side needs a space
+_BLOCK_TAG = re.compile(r"</?(?:jats:)?(?:p|title|sec|list|list-item|break|br|disp-formula)\b[^<>]*>", re.IGNORECASE)
+# A letter must follow "<", so "p < 0.05 and x > 3" is left alone
+_TAG = re.compile(r"</?[a-z][^<>]*>", re.IGNORECASE)
+# Tags that arrive written as entities ("&lt;i&gt;"): known names only, as the rest is text
+_ESCAPED_TAG = re.compile(r"</?(?:i|b|u|em|strong|sub|sup|scp|italic|bold)\s*/?>", re.IGNORECASE)
+
+
+def _plain_text(value) -> str:
+    """One line of plain text: no tags, no entities, no line breaks.
+
+    RIS is read line by line, so a line break inside a value corrupts the record.
+    """
+    text = _TAG.sub("", _BLOCK_TAG.sub(" ", str(value or "")))
+    # Twice, because some records hold "&amp;amp;"
+    text = html.unescape(html.unescape(text))
+    # Tags that were written as entities have only now become tags
+    return " ".join(_ESCAPED_TAG.sub("", _BLOCK_TAG.sub(" ", text)).split())
+
+
+def _first(item: dict, field: str) -> str:
+    """The first value of a field CrossRef sends as a list, as plain text."""
+    return _plain_text((item.get(field) or [""])[0])
+
+
+def _name_parts(person: dict) -> tuple:
+    """(family, given, suffix). A group's whole name is the family part."""
+    family = _plain_text(person.get("family"))
+    given = _plain_text(person.get("given")).replace(",", "")
+    suffix = _plain_text(person.get("suffix"))
+    if not family:
+        return _plain_text(person.get("name")) or given, "", ""
+    if not given:
+        return f"{family} {suffix}".strip(), "", ""
+    # "Smith, Jr." in the family field: commas separate the parts of a name
+    family, _, rest = family.partition(",")
+    return family.strip(), given, suffix or rest.replace(",", "").strip()
+
+
+def _people(item: dict, role: str) -> list:
+    """The named people and groups in a role ("author" or "editor")."""
+    parts = [_name_parts(person) for person in item.get(role) or []]
+    return [p for p in parts if p[0]]
+
+
+def _ris_name(parts: tuple) -> str:
+    """"Last, First, Suffix", the order RIS asks for."""
+    return ", ".join(p for p in parts if p)
+
+
+_BIBTEX_ESCAPES = {
+    "\\": r"\textbackslash{}",
+    "{": r"\{",
+    "}": r"\}",
+    "&": r"\&",
+    "%": r"\%",
+    "$": r"\$",
+    "#": r"\#",
+    "_": r"\_",
+    "~": r"\textasciitilde{}",
+    "^": r"\textasciicircum{}",
+}
+
+
+def _bibtex_escape(text: str) -> str:
+    return "".join(_BIBTEX_ESCAPES.get(c, c) for c in text)
+
+
+def _bibtex_name(parts: tuple) -> str:
+    """"Last, Suffix, First", the order BibTeX asks for.
+
+    A group is braced; BibTeX would otherwise split its name into first and
+    last names, and into two authors at any "and".
+    """
+    family, given, suffix = parts
+    if not given:
+        text = _bibtex_escape(family)
+        return f"{{{text}}}" if re.search(r"[\s,]", family) else text
+    escaped = [_bibtex_escape(p) for p in (family, suffix, given) if p]
+    return ", ".join(f"{{{p}}}" if re.search(r"\sand\s", p, re.IGNORECASE) else p for p in escaped)
+
+
+# Letters that do not decompose into a plain letter and an accent
+_ASCII_LETTERS = str.maketrans({
+    "ß": "ss", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ø": "o", "Ø": "O",
+    "ł": "l", "Ł": "L", "đ": "d", "Đ": "D", "ð": "d", "Ð": "D", "þ": "th", "Þ": "Th", "ı": "i",
+})
+
+
+def _ascii_letters(text: str) -> str:
+    """The plain letters and digits of a text, for a citation key."""
+    decomposed = unicodedata.normalize("NFKD", text.translate(_ASCII_LETTERS))
+    return re.sub(r"[^A-Za-z0-9]", "", decomposed)
+
+
+def _bibtex_key(item: dict, used: set) -> str:
+    """"Smith2020", then "Smith2020a", "Smith2020b": reference managers drop repeated keys.
+
+    `used` holds the keys already given in this export, in lower case.
+    """
+    people = _people(item, "author") or _people(item, "editor")
+    name = _ascii_letters(people[0][0])[:40] if people else ""
+    base = (name or "Unknown") + _extract_year(item).replace(".", "")
+    key, n = base, 0
+    while key.lower() in used:
+        # a to z, then aa, ab and so on
+        suffix, i = "", n
+        while i >= 0:
+            suffix = chr(ord("a") + i % 26) + suffix
+            i = i // 26 - 1
+        key, n = base + suffix, n + 1
+    used.add(key.lower())
+    return key
+
+
 def _work_to_ris(item: dict) -> str:
     """Convert a CrossRef work item to RIS format."""
     work_type = item.get("type", "journal-article")
@@ -227,24 +348,31 @@ def _work_to_ris(item: dict) -> str:
 
     lines = [f"TY  - {ris_type}"]
 
-    title = (item.get("title") or [""])[0]
+    title = _first(item, "title")
     if title:
         lines.append(f"TI  - {title}")
 
-    for author in item.get("author", []):
-        given = author.get("given", "")
-        family = author.get("family", "")
-        if family:
-            lines.append(f"AU  - {family}, {given}".rstrip(", "))
+    authors = _people(item, "author")
+    for person in authors:
+        lines.append(f"AU  - {_ris_name(person)}")
 
-    container = (item.get("container-title") or [""])[0]
+    # The editor's tag depends on the type: an edited book's AU is its editor,
+    # and in other books A2 would be the series editor
+    if ris_type == "EDBOOK" and not authors:
+        editor_tag = "AU"
+    else:
+        editor_tag = "A3" if ris_type in ("BOOK", "EDBOOK") else "A2"
+    for person in _people(item, "editor"):
+        lines.append(f"{editor_tag}  - {_ris_name(person)}")
+
+    container = _first(item, "container-title")
     if container:
         if work_type == "book-chapter":
             lines.append(f"T2  - {container}")
         else:
             lines.append(f"JO  - {container}")
             # Also add abbreviated title if available
-            short = (item.get("short-container-title") or [""])[0]
+            short = _first(item, "short-container-title")
             if short and short != container:
                 lines.append(f"JA  - {short}")
 
@@ -256,15 +384,15 @@ def _work_to_ris(item: dict) -> str:
     if date != "n.d.":
         lines.append(f"DA  - {date}")
 
-    volume = item.get("volume", "")
+    volume = _plain_text(item.get("volume"))
     if volume:
         lines.append(f"VL  - {volume}")
 
-    issue = item.get("issue", "")
+    issue = _plain_text(item.get("issue"))
     if issue:
         lines.append(f"IS  - {issue}")
 
-    page = item.get("page", "")
+    page = _plain_text(item.get("page"))
     if page:
         if "-" in page:
             sp, ep = page.split("-", 1)
@@ -279,18 +407,16 @@ def _work_to_ris(item: dict) -> str:
         lines.append(f"UR  - https://doi.org/{doi}")
 
     # Abstract
-    abstract = item.get("abstract", "")
+    abstract = _plain_text(item.get("abstract"))
     if abstract:
-        import re
-        clean = re.sub(r"<[^>]+>", "", abstract).strip()
-        lines.append(f"AB  - {clean}")
+        lines.append(f"AB  - {abstract}")
 
     # ISSNs
     for issn_val in item.get("ISSN", []):
         lines.append(f"SN  - {issn_val}")
 
     # Publisher
-    publisher = item.get("publisher", "")
+    publisher = _plain_text(item.get("publisher"))
     if publisher:
         lines.append(f"PB  - {publisher}")
 
@@ -303,8 +429,12 @@ def _work_to_ris(item: dict) -> str:
     return "\n".join(lines)
 
 
-def _work_to_bibtex(item: dict) -> str:
-    """Convert a CrossRef work item to BibTeX format."""
+def _work_to_bibtex(item: dict, used_keys: Optional[set] = None) -> str:
+    """Convert a CrossRef work item to BibTeX format.
+
+    Pass the same `used_keys` set for every work in an export, so that no two
+    entries share a citation key.
+    """
     work_type = item.get("type", "journal-article")
     bib_type_map = {
         "journal-article": "article",
@@ -315,39 +445,34 @@ def _work_to_bibtex(item: dict) -> str:
         "report": "techreport",
         "dataset": "misc",
         "monograph": "book",
+        "edited-book": "book",
+        "reference-book": "book",
         "posted-content": "unpublished",
     }
     bib_type = bib_type_map.get(work_type, "misc")
 
-    doi = item.get("DOI", "unknown")
-    # Create a citation key
-    authors = item.get("author", [])
-    first_author = authors[0].get("family", "Unknown") if authors else "Unknown"
+    doi = item.get("DOI", "")
+    key = _bibtex_key(item, set() if used_keys is None else used_keys)
     year = _extract_year(item)
-    # Clean the key
-    key = f"{first_author}{year}".replace(" ", "").replace(",", "")
 
-    title = (item.get("title") or [""])[0]
-    container = (item.get("container-title") or [""])[0]
-    volume = item.get("volume", "")
-    issue = item.get("issue", "")
-    page = item.get("page", "")
-    publisher = item.get("publisher", "")
+    title = _bibtex_escape(_first(item, "title"))
+    container = _bibtex_escape(_first(item, "container-title"))
+    volume = _bibtex_escape(_plain_text(item.get("volume")))
+    issue = _bibtex_escape(_plain_text(item.get("issue")))
+    publisher = _bibtex_escape(_plain_text(item.get("publisher")))
+    # BibTeX writes a range with two hyphens
+    page = _bibtex_escape(re.sub(r"^([^-–]+)[-–]([^-–]+)$", r"\1--\2", _plain_text(item.get("page"))))
 
-    # Format authors for BibTeX
-    author_list = []
-    for a in item.get("author", []):
-        given = a.get("given", "")
-        family = a.get("family", "")
-        if family:
-            author_list.append(f"{family}, {given}".rstrip(", "))
-    author_str = " and ".join(author_list)
+    author_str = " and ".join(_bibtex_name(p) for p in _people(item, "author"))
+    editor_str = " and ".join(_bibtex_name(p) for p in _people(item, "editor"))
 
     lines = [f"@{bib_type}{{{key},"]
     if title:
         lines.append(f"  title = {{{title}}},")
     if author_str:
         lines.append(f"  author = {{{author_str}}},")
+    if editor_str and bib_type in ("book", "incollection", "inproceedings"):
+        lines.append(f"  editor = {{{editor_str}}},")
     if container:
         field = "booktitle" if bib_type in ("incollection", "inproceedings") else "journal"
         lines.append(f"  {field} = {{{container}}},")
@@ -430,6 +555,8 @@ def crossref_search(
     if filter_str:
         params["filter"] = filter_str
 
+    # If this request fails, an export must not return the previous results
+    _last_results = []
     try:
         data = _request("works", params)
         msg = data.get("message", {})
@@ -482,6 +609,8 @@ def crossref_title_search(
     if filter_str:
         params["filter"] = filter_str
 
+    # If this request fails, an export must not return the previous results
+    _last_results = []
     try:
         data = _request("works", params)
         msg = data.get("message", {})
@@ -546,6 +675,8 @@ def crossref_author_search(
     if filter_str:
         params["filter"] = filter_str
 
+    # If this request fails, an export must not return the previous results
+    _last_results = []
     try:
         data = _request("works", params)
         msg = data.get("message", {})
@@ -590,6 +721,8 @@ def crossref_doi_lookup(doi: str) -> str:
     elif doi.startswith("doi:"):
         doi = doi[4:]
 
+    # If this request fails, an export must not return the previous results
+    _last_results = []
     try:
         data = _request(f"works/{doi}")
         item = data.get("message", {})
@@ -740,6 +873,8 @@ def crossref_journal_works(
     if filter_str:
         params["filter"] = filter_str
 
+    # If this request fails, an export must not return the previous results
+    _last_results = []
     try:
         data = _request(f"journals/{issn}/works", params)
         msg = data.get("message", {})
@@ -906,8 +1041,9 @@ def crossref_export_bibtex() -> str:
         return "No recent search results to export. Run a search first."
 
     bib_entries = []
+    used_keys: set = set()
     for item in _last_results:
-        bib_entries.append(_work_to_bibtex(item))
+        bib_entries.append(_work_to_bibtex(item, used_keys))
 
     count = len(bib_entries)
     output = f"BibTeX Export ({count} records):\n\n"
