@@ -238,18 +238,36 @@ def _first(item: dict, field: str) -> str:
     return _plain_text((item.get(field) or [""])[0])
 
 
+# Words that mark a group. Whole words only: "Studyvin" is a person.
+_GROUP_WORDS = re.compile(
+    r"(?<![^\W\d_])(?:groups?|consorti(?:um|a)|collaborat(?:ions?|ives?)|investigators|network|committee|council"
+    r"|teams?|task ?force|working party|initiative|alliance|societ(?:y|ies)|association|foundation|federation"
+    r"|organi[sz]ations?|commission|agency|ministry|department|institut(?:e|es|ion)?|universit(?:y|ies)"
+    r"|hospitals?|cent(?:er|re|ers|res)|program(?:me)?|project|registry)(?![^\W\d_])",
+    re.IGNORECASE,
+)
+
+
 def _name_parts(person: dict) -> tuple:
-    """(family, given, suffix). A group's whole name is the family part."""
+    """(family, given, suffix, is_group).
+
+    A name that is not in parts is whole in the family part. It is a group's
+    when it is in CrossRef's field for organisations, or has a word such as
+    "consortium". Some publishers put a person's whole name in the family
+    name field ("Dunya S. Elik"); that is not a group.
+    """
     family = _plain_text(person.get("family"))
     given = _plain_text(person.get("given")).replace(",", "")
     suffix = _plain_text(person.get("suffix"))
-    if not family:
-        return _plain_text(person.get("name")) or given, "", ""
-    if not given:
-        return f"{family} {suffix}".strip(), "", ""
-    # "Smith, Jr." in the family field: commas separate the parts of a name
-    family, _, rest = family.partition(",")
-    return family.strip(), given, suffix or rest.replace(",", "").strip()
+    if family and given:
+        # "Smith, Jr." in the family field: commas separate the parts of a name
+        family, _, rest = family.partition(",")
+        return family.strip(), given, suffix or rest.replace(",", "").strip(), False
+    organisation = "" if family else _plain_text(person.get("name"))
+    if organisation:
+        return organisation, "", "", True
+    whole = f"{family or given} {suffix}".strip()
+    return whole, "", "", bool(_GROUP_WORDS.search(whole))
 
 
 def _people(item: dict, role: str) -> list:
@@ -260,7 +278,7 @@ def _people(item: dict, role: str) -> list:
 
 def _ris_name(parts: tuple) -> str:
     """"Last, First, Suffix", the order RIS asks for."""
-    return ", ".join(p for p in parts if p)
+    return ", ".join(p for p in parts[:3] if p)
 
 
 _BIBTEX_ESCAPES = {
@@ -285,12 +303,13 @@ def _bibtex_name(parts: tuple) -> str:
     """"Last, Suffix, First", the order BibTeX asks for.
 
     A group is braced; BibTeX would otherwise split its name into first and
-    last names, and into two authors at any "and".
+    last names, and into two authors at any "and". A person's whole name is
+    left for BibTeX to split.
     """
-    family, given, suffix = parts
+    family, given, suffix, is_group = parts
     if not given:
         text = _bibtex_escape(family)
-        return f"{{{text}}}" if re.search(r"[\s,]", family) else text
+        return f"{{{text}}}" if is_group and re.search(r"[\s,]", family) else text
     escaped = [_bibtex_escape(p) for p in (family, suffix, given) if p]
     return ", ".join(f"{{{p}}}" if re.search(r"\sand\s", p, re.IGNORECASE) else p for p in escaped)
 

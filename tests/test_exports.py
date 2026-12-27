@@ -94,6 +94,14 @@ class NameTest(unittest.TestCase):
         # Groups have a name and no family name; they were left out
         self.check({"name": "Health and Safety Group"}, "Health and Safety Group", "{Health and Safety Group}")
 
+    def test_a_whole_name_in_the_family_field(self):
+        # Some publishers put a person's whole name there. Braced, BibTeX could not split it.
+        self.check({"family": "Dunya S. Elik"}, "Dunya S. Elik", "Dunya S. Elik")
+        self.check({"family": "Hassan Issa Abdul Kareem", "sequence": "first"}, "Hassan Issa Abdul Kareem", "Hassan Issa Abdul Kareem")
+        # A group there is still kept whole
+        self.check({"family": "HOPE Study Group"}, "HOPE Study Group", "{HOPE Study Group}")
+        self.check({"family": "Studyvin Teamster"}, "Studyvin Teamster", "Studyvin Teamster")
+
     def test_a_single_name(self):
         self.check({"family": "Pooja"}, "Pooja", "Pooja")
         self.check({"given": "Pooja"}, "Pooja", "Pooja")
