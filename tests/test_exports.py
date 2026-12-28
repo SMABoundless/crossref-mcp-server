@@ -36,6 +36,19 @@ def bibtex(item, field):
     return found[1] if found else None
 
 
+def braces_pair_up(text):
+    """BibTeX's own count: every brace, whatever stands before it."""
+    depth = 0
+    for c in text:
+        if c == "{":
+            depth += 1
+        elif c == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
+
+
 class TextTest(unittest.TestCase):
     def test_every_ris_line_starts_with_a_tag(self):
         # RIS is read line by line: a line break in an abstract corrupted the record
@@ -189,6 +202,25 @@ class CopiesTest(unittest.TestCase):
             (ROOT / "server.py").read_text(encoding="utf-8"),
             (ROOT / "src" / "crossref_mcp_server" / "server.py").read_text(encoding="utf-8"),
         )
+
+
+class BraceTest(unittest.TestCase):
+    def test_a_brace_without_its_partner_cannot_break_the_file(self):
+        # BibTeX counts braces even after a backslash, so "\{" alone left the field open
+        for text, written in (
+            ("evidence {Ministry, 2004) shows", r"evidence \textbraceleft{}Ministry, 2004) shows"),
+            ("a } b", r"a \textbraceright{} b"),
+            ("a } b { c", r"a \textbraceright{} b \textbraceleft{} c"),
+            ("{a {b} c", r"\textbraceleft{}a \{b\} c"),
+            ("a {b} c", r"a \{b\} c"),
+        ):
+            self.assertEqual(server._bibtex_escape(text), written)
+        used = set()
+        works = [work(title=["What the evidence {Ministry, 2004) shows"]), work(title=["The next one"], DOI="10.5555/next")]
+        text = "\n\n".join(server._work_to_bibtex(w, used) for w in works)
+        self.assertIn(r"What the evidence \textbraceleft{}Ministry, 2004) shows", text)
+        self.assertTrue(braces_pair_up(text), "every brace in the file has its partner")
+        self.assertEqual(text.count("\n@"), 1)
 
 
 if __name__ == "__main__":
