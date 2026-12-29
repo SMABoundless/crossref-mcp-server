@@ -6,6 +6,7 @@ Offline: no request is sent to the API. Runs on mcp 1.x and 2.x.
 import json
 import os
 import pathlib
+import re
 import select
 import subprocess
 import sys
@@ -18,7 +19,8 @@ COMMANDS = [['server.py'], ['-c', 'from crossref_mcp_server import main; main()'
 ENV = {}
 
 
-def list_tools(command):
+def start(command):
+    """Start the server; return its tool names and what it says about itself."""
     env = dict(os.environ, **ENV)
     env["PYTHONPATH"] = str(ROOT / "src")
     proc = subprocess.Popen(
@@ -64,10 +66,10 @@ def list_tools(command):
                 "clientInfo": {"name": "startup-test", "version": "0"},
             },
         })
-        reply(1)
+        server = reply(1)["result"]["serverInfo"]
         send({"jsonrpc": "2.0", "method": "notifications/initialized"})
         send({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
-        return sorted(tool["name"] for tool in reply(2)["result"]["tools"])
+        return sorted(tool["name"] for tool in reply(2)["result"]["tools"]), server
     finally:
         proc.kill()
         proc.communicate()
@@ -77,7 +79,14 @@ class StartupTest(unittest.TestCase):
     def test_lists_its_tools(self):
         for command in COMMANDS:
             with self.subTest(command=command):
-                self.assertEqual(list_tools(command), EXPECTED_TOOLS)
+                self.assertEqual(start(command)[0], EXPECTED_TOOLS)
+
+    def test_reports_its_own_version(self):
+        # Left alone, mcp 2.x reports an empty version and mcp 1.x reports the SDK's
+        version = re.search(r'(?m)^version = "([^"]+)"$', (ROOT / "pyproject.toml").read_text(encoding="utf-8")).group(1)
+        for command in COMMANDS:
+            with self.subTest(command=command):
+                self.assertEqual(start(command)[1]["version"], version)
 
 
 if __name__ == "__main__":
