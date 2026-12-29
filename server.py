@@ -34,10 +34,12 @@ import html
 import os
 import json
 import logging
+import pathlib
 import re
 import unicodedata
 from typing import Optional
 from datetime import datetime
+from importlib.metadata import PackageNotFoundError, version as _installed_version
 
 import requests
 try:
@@ -560,10 +562,60 @@ def _work_to_bibtex(item: dict, used_keys: Optional[set] = None) -> str:
 # MCP Server
 # ---------------------------------------------------------------------------
 
-mcp = FastMCP(
-    "CrossRef",
-    instructions="Search and retrieve scholarly metadata from CrossRef's database of 150M+ records across all publishers and disciplines.",
-)
+INSTRUCTIONS = "Search and retrieve scholarly metadata from CrossRef's database of 150M+ records across all publishers and disciplines."
+
+PACKAGE = "crossref-mcp-server"
+
+
+def _checkout_version(folder: pathlib.Path) -> Optional[str]:
+    """The version in this project's pyproject.toml in `folder`, or None.
+
+    Another project's pyproject.toml is not ours to read a version from.
+    """
+    try:
+        text = (folder / "pyproject.toml").read_text(encoding="utf-8")
+    except OSError:
+        return None
+    table = re.search(r"(?ms)^\[project\]$(.*?)^\[", text + "\n[")
+    if not table or not re.search(rf'(?m)^name\s*=\s*"{re.escape(PACKAGE)}"\s*$', table.group(1)):
+        return None
+    found = re.search(r'(?m)^version\s*=\s*"([^"]+)"\s*$', table.group(1))
+    return found.group(1) if found else None
+
+
+def _server_version() -> str:
+    """This server's version, as it reports it to a client.
+
+    A checkout says it in pyproject.toml: beside this file for server.py at the
+    root, two folders up for the package under src/. An installed package has
+    no pyproject.toml near it and is asked through its metadata.
+    """
+    here = pathlib.Path(__file__).resolve().parent
+    for folder in (here, here.parent, here.parent.parent):
+        found = _checkout_version(folder)
+        if found:
+            return found
+    try:
+        return _installed_version(PACKAGE)
+    except PackageNotFoundError:
+        return "unknown"
+
+
+def _create_server() -> FastMCP:
+    """The server, reporting its own version.
+
+    Left alone, mcp 2.x reports an empty version and mcp 1.x reports the SDK's.
+    """
+    try:
+        return FastMCP("CrossRef", instructions=INSTRUCTIONS, version=_server_version())
+    except TypeError:
+        # mcp 1.x takes no version
+        server = FastMCP("CrossRef", instructions=INSTRUCTIONS)
+        server._mcp_server.version = _server_version()
+        return server
+
+
+mcp = _create_server()
 
 
 @mcp.tool()
