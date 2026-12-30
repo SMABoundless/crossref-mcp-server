@@ -6,12 +6,12 @@
     "url": "https://github.com/SMABoundless/crossref-mcp-server.git",
     "source": "github"
   },
-  "version": "1.0.6",
+  "version": "1.0.7",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "crossref-mcp-server",
-      "version": "1.0.6",
+      "version": "1.0.7",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
