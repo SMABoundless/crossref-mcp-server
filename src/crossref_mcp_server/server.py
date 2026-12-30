@@ -69,6 +69,13 @@ _last_results: list[dict] = []
 # Helpers
 # ---------------------------------------------------------------------------
 
+TIMEOUT = 30  # seconds
+
+
+class UnreadableAnswer(Exception):
+    """CrossRef answered, but not with the JSON its API promises."""
+
+
 def _request(endpoint: str, params: Optional[dict] = None) -> dict:
     """Make a request to the CrossRef API."""
     url = f"{CROSSREF_BASE}/{endpoint}"
@@ -78,9 +85,64 @@ def _request(endpoint: str, params: Optional[dict] = None) -> dict:
     if MAILTO:
         params["mailto"] = MAILTO
 
-    resp = requests.get(url, params=params, headers=headers, timeout=30)
+    resp = requests.get(url, params=params, headers=headers, timeout=TIMEOUT)
     resp.raise_for_status()
-    return resp.json()
+    try:
+        data = resp.json()
+    except ValueError as e:
+        raise UnreadableAnswer from e
+    # Without this check, an answer of another shape would read as no results
+    if not isinstance(data, dict) or not isinstance(data.get("message"), dict):
+        raise UnreadableAnswer
+    return data
+
+
+def _reason_given(resp: requests.Response) -> str:
+    """CrossRef's own explanation of a refusal, or "" if it gave none."""
+    try:
+        details = resp.json()["message"]
+        reasons = [d["message"] for d in details if d.get("message")]
+    except (ValueError, KeyError, TypeError, AttributeError):  # not the usual shape
+        return ""
+    return "; ".join(map(str, reasons))[:300]
+
+
+def _error_message(e: Exception, not_found: str = "") -> str:
+    """Explain a failed request in plain words.
+
+    The text of a requests exception is never passed on: it includes the
+    request's address, which holds the CROSSREF_MAILTO address.
+
+    Args:
+        not_found: What to say if CrossRef has no such record (HTTP 404)
+    """
+    if isinstance(e, requests.HTTPError):
+        # An error response is falsy, so it has to be compared with None
+        status = e.response.status_code if e.response is not None else None
+        if status == 404 and not_found:
+            return not_found
+        if status == 429:
+            return "CrossRef is limiting how fast requests can be made. Try again in a minute."
+        if status is not None and status >= 500:
+            return f"CrossRef had a problem of its own (HTTP {status}). Try again shortly."
+        reason = _reason_given(e.response) if e.response is not None else ""
+        if MAILTO:
+            reason = reason.replace(MAILTO, "(CROSSREF_MAILTO)")
+        return f"CrossRef refused the request (HTTP {status}){': ' + reason if reason else ''}."
+    if isinstance(e, UnreadableAnswer):
+        return "CrossRef sent an answer that could not be read. Try again shortly."
+    if isinstance(e, requests.Timeout):
+        return f"CrossRef did not answer within {TIMEOUT} seconds. Try again shortly."
+    if isinstance(e, requests.RequestException):
+        return "Could not reach CrossRef, or the connection was lost. Check the network connection."
+    return f"Error: {str(e) or type(e).__name__}"
+
+
+def _doi_not_found(doi: str) -> str:
+    return (
+        f"DOI not found in CrossRef: {doi}. Check it for typing errors; "
+        "it may also be registered with another agency, such as DataCite."
+    )
 
 
 def _format_authors(item: dict) -> str:
@@ -689,10 +751,8 @@ def crossref_search(
 
         return "\n".join(output)
 
-    except requests.HTTPError as e:
-        return f"CrossRef API error: {e}"
     except Exception as e:
-        return f"Error searching CrossRef: {e}"
+        return _error_message(e)
 
 
 @mcp.tool()
@@ -744,7 +804,7 @@ def crossref_title_search(
         return "\n".join(output)
 
     except Exception as e:
-        return f"Error searching CrossRef: {e}"
+        return _error_message(e)
 
 
 @mcp.tool()
@@ -813,7 +873,7 @@ def crossref_author_search(
         return "\n".join(output)
 
     except Exception as e:
-        return f"Error searching CrossRef: {e}"
+        return _error_message(e)
 
 
 @mcp.tool()
@@ -887,12 +947,8 @@ def crossref_doi_lookup(doi: str) -> str:
 
         return "\n".join(lines)
 
-    except requests.HTTPError as e:
-        if e.response and e.response.status_code == 404:
-            return f"DOI not found in CrossRef: {doi}"
-        return f"CrossRef API error: {e}"
     except Exception as e:
-        return f"Error looking up DOI: {e}"
+        return _error_message(e, not_found=_doi_not_found(doi))
 
 
 @mcp.tool()
@@ -946,7 +1002,7 @@ def crossref_journal_search(
         return "\n".join(output)
 
     except Exception as e:
-        return f"Error searching journals: {e}"
+        return _error_message(e)
 
 
 @mcp.tool()
@@ -1008,7 +1064,7 @@ def crossref_journal_works(
         return "\n".join(output)
 
     except Exception as e:
-        return f"Error retrieving journal works: {e}"
+        return _error_message(e, not_found=f"CrossRef has no journal with ISSN {issn}.")
 
 
 @mcp.tool()
@@ -1061,7 +1117,7 @@ def crossref_funder_search(
         return "\n".join(output)
 
     except Exception as e:
-        return f"Error searching funders: {e}"
+        return _error_message(e)
 
 
 @mcp.tool()
@@ -1118,12 +1174,8 @@ def crossref_references(doi: str) -> str:
 
         return "\n".join(output)
 
-    except requests.HTTPError as e:
-        if e.response and e.response.status_code == 404:
-            return f"DOI not found: {doi}"
-        return f"CrossRef API error: {e}"
     except Exception as e:
-        return f"Error retrieving references: {e}"
+        return _error_message(e, not_found=_doi_not_found(doi))
 
 
 @mcp.tool()
